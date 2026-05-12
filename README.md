@@ -1,10 +1,11 @@
-# Quantum-Resistant Real-Time Secure Streaming (RTSSP & PQ-SHP)
+# PQ-SHP: Quantum-Resistant Secure Video Streaming
 
-A complete secure video streaming implementation with **two cryptographic modes**:
-- **RTSSP-SHP (Classical)**: Using ECDH + ECDSA (Parts 1-2)
-- **PQ-SHP (Quantum-Resistant)**: Using Kyber-768 + Dilithium-3 (Part 3, NIST-standardized)
+A complete secure video streaming implementation using **post-quantum cryptography**:
+- **Kyber-768** (ML-KEM, NIST FIPS 203): Key encapsulation
+- **Dilithium-3** (ML-DSA, NIST FIPS 204): Digital signatures
+- **AES-256 + HMAC-SHA256**: Video encryption and integrity
 
-Both modes stream encrypted video over UDP with AES-256 encryption and HMAC-SHA256 integrity verification.
+Resistant to quantum computers. Streams encrypted video over UDP.
 
 ## Architecture
 
@@ -26,29 +27,8 @@ Both modes stream encrypted video over UDP with AES-256 encryption and HMAC-SHA2
 
 ## Quick Start
 
-### Option A: Classical RTSSP-SHP (ECDH + ECDSA)
-
 ```bash
-# 1. Setup (generates certificates, compiles code)
-./setup.sh
-# Choose "RTSSP-SHP" mode when prompted
-
-# 2. Run everything in one command
-./run.sh
-# Enter movie name: cars.dat
-
-# 3. Open media player to view stream
-```
-
-**Expected Output:**
-- Server: "Streaming cars.dat on UDP:5000"
-- Proxy: "Connected, decrypting frames"
-- Player: Video plays in real-time (encrypted → decrypted stream)
-
-### Option B: Quantum-Resistant PQ-SHP (Kyber-768 + Dilithium-3)
-
-```bash
-# 1. Setup PQ-SHP components
+# 1. Setup (downloads Bouncy Castle, generates certificates, compiles)
 cd pq-shp
 bash setup.sh
 cd ..
@@ -64,55 +44,46 @@ cd ..
 #   shp.keystore=../pq-shp/keys/proxy-keystore.jks
 #   shp.truststore=../pq-shp/keys/proxy-truststore.jks
 
-# 3. Run server & proxy (add Bouncy Castle to classpath)
+# 3. Run server & proxy (Bouncy Castle PQ provider in classpath)
 java -cp ".:pq-shp/bcprov-jdk15on-1.77.jar:pq-shp/bcpkix-jdk15on-1.77.jar" \
   hjStreamServer cars.dat PQ-SHP
 
 java -cp ".:pq-shp/bcprov-jdk15on-1.77.jar:pq-shp/bcpkix-jdk15on-1.77.jar" \
   hjUDPproxy PQ-SHP
+
+# 4. Open media player
+vlc 'udp://@:7777'  # or celluloid or mpv
 ```
 
-## Performance Comparison
+**Expected Output:**
+- Server: "Streaming cars.dat on UDP:5000"
+- Proxy: "Connected, decrypting frames with Kyber+Dilithium keys"
+- Player: Video plays in real-time (encrypted → decrypted stream)
 
-### Handshake Overhead
+## Performance & Security
 
-| Metric | Classical RTSSP-SHP | PQ-SHP (Kyber+Dilith) |
-|--------|----------------------|----------------------|
-| Time | ~150 ms | ~220 ms (+47%) |
-| Message Size | ~2.2 KB | ~11.5 KB (5.2×) |
-| Key Agreement | ECDH | Kyber-768 encapsulation |
-| Authentication | ECDSA (256-bit) | Dilithium-3 (192-bit PQ) |
+### Handshake (One-Time, Per Stream)
+
+- **Time**: ~220ms (2-3 frame delays @ 30fps, negligible)
+- **Traffic**: ~11.5 KB (one-time only)
+- **Key Agreement**: Kyber-768 CCA2-secure encapsulation
+- **Authentication**: Dilithium-3 digital signatures (both directions)
 
 ### Per-Frame Streaming
 
-**Both modes identical:**
-- Encryption: AES-256-CTR or AES-256-GCM (unchanged)
-- Integrity: HMAC-SHA256 (unchanged)
-- Frame overhead: 0 (same packet format)
-- Latency: ~33ms @ 30fps (no perceptible difference)
+- **Encryption**: AES-256-CTR or AES-256-GCM (same as classical)
+- **Integrity**: HMAC-SHA256 (same as classical)
+- **Overhead**: 0 bytes per frame
+- **Latency**: Identical to classical implementation
 
-### Quantum Security
+### Quantum Security ✓
 
-| Property | Classical | Quantum-Resistant |
-|----------|-----------|-------------------|
-| Breaks with Shor's algorithm? | ✗ Yes (in ~15-20 years) | ✓ No (lattice-hard) |
-| NIST Standardized? | No (pre-FIPS) | ✓ Yes (FIPS 203/204) |
-| Safe from "Harvest Now" attacks? | ✗ No | ✓ Yes |
-
-## What to Expect
-
-### Classical Mode (RTSSP-SHP)
-- ✓ Fast setup (~30 seconds)
-- ✓ Lower handshake overhead
-- ✓ Works immediately
-- ✗ Vulnerable to quantum computers (15-20 year risk)
-
-### Quantum-Resistant Mode (PQ-SHP)
-- ✓ Protected against quantum computers
-- ✓ NIST-approved algorithms (Kyber, Dilithium)
-- ✓ Same streaming performance as classical
-- ✗ Larger handshake (~70ms extra, one-time only)
-- ✗ Larger certificates (~5KB, one-time only)
+| Property | Status |
+|----------|--------|
+| Shor's algorithm threat? | **No** (lattice-hard) |
+| NIST standardized? | **Yes** (FIPS 203/204) |
+| "Harvest now, decrypt later" safe? | **Yes** |
+| Classical security level? | 192-bit |
 
 ## File Structure
 
@@ -164,43 +135,48 @@ java -cp ".:pq-shp/bcprov-jdk15on-1.77.jar:pq-shp/bcpkix-jdk15on-1.77.jar" \
 - Ensure media player is listening on UDP port 7777
 - Check firewall isn't blocking UDP
 
-## Security Properties
+## Security Architecture
 
-### Classical RTSSP-SHP
-- Handshake: Mutual authentication via ECDSA signatures
-- Shared Secret: ECDH on secp256r1 (256-bit security)
-- Key Derivation: HKDF-SHA256
-- Encryption: AES-256 + HMAC-SHA256
-- **Quantum Risk**: Vulnerable to Shor's algorithm
+**Handshake** (TCP port 8888, three messages):
+1. **CLIENT_HELLO**: Proxy sends Kyber public key + Dilithium signature
+2. **SERVER_HELLO**: Server responds with Kyber-encapsulated shared secret + Dilithium signature
+3. **CLIENT_CONFIRM**: Proxy confirms with nonce echo + Dilithium signature
 
-### Quantum-Resistant PQ-SHP
-- Handshake: Mutual authentication via Dilithium-3 signatures
-- Shared Secret: Kyber-768 encapsulation (192-bit classical, quantum-safe)
-- Key Derivation: HKDF-SHA256 (already post-quantum)
-- Encryption: AES-256 + HMAC-SHA256 (same as classical)
-- **Quantum Risk**: None (lattice-based hardness)
+**Key Derivation**:
+- Kyber decapsulation: Proxy recovers 32-byte shared secret
+- HKDF-SHA256: Expands to 64 bytes (32 for AES key, 32 for HMAC key)
+- Both sides independently derive identical keys
+
+**Encryption** (UDP port 5000):
+- AES-256-CTR/GCM mode for video frames
+- Unique IV per frame (prevents GCM reuse attacks)
+- HMAC-SHA256 for integrity verification
+
+**Mutual Authentication**:
+- Both server and proxy use Dilithium signatures
+- X.509 certificates embedded with PQ public keys
+- Self-signed, stored in JKS keystores
 
 ## Evaluation Metrics
 
-### Handshake Latency (single run)
-- Classical: ~150ms average
-- PQ-SHP: ~220ms average
-- User impact: ~2-3 frame delays, negligible
+**Handshake Latency** (one-time, per stream):
+- Average: ~220ms
+- Impact: ~2-3 video frames @ 30fps = negligible user-visible delay
 
-### Network Overhead (one-time, per stream)
-- Classical: ~2.2 KB total handshake traffic
-- PQ-SHP: ~11.5 KB total handshake traffic
-- Per-frame: 0 bytes (identical after handshake)
+**Network Overhead** (one-time handshake):
+- Total: ~11.5 KB (CLIENT_HELLO + SERVER_HELLO + CLIENT_CONFIRM)
+- Per-frame: 0 bytes (identical packet format after handshake)
 
-### Memory Footprint
-- Classical mode: ~10 KB for keys/certs
-- PQ-SHP mode: ~50 KB for keys/certs (includes large public keys)
-- Runtime: Negligible impact
+**Memory Footprint**:
+- Runtime key material: ~50 KB (includes Kyber/Dilithium public keys)
+- Keystore files: ~8-10 KB per (server + proxy)
+- Impact: Negligible on modern systems
 
-### Video Streaming Efficiency
-- Both modes: Identical AES-256-CTR/GCM + HMAC-SHA256 encryption
-- Both modes: Same bitrate, same latency
-- Switching between modes: No performance difference during streaming
+**Video Streaming Efficiency**:
+- Encryption: AES-256-CTR/GCM (no difference from classical)
+- Bitrate: Unchanged
+- Frame latency: Unchanged
+- CPU usage: Slightly higher during handshake only
 
 ## References
 
