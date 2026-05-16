@@ -8,6 +8,13 @@ set -e
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 SERVER_DIR="$SCRIPT_DIR/hjStreamServer"
 PROXY_DIR="$SCRIPT_DIR/hjUDPproxy"
+PQSHP_DIR="$SCRIPT_DIR/pq-shp"
+BC_VERSION="1.84"
+PROV_JAR="$PQSHP_DIR/bcprov-jdk15to18-${BC_VERSION}.jar"
+PKIX_JAR="$PQSHP_DIR/bcpkix-jdk15to18-${BC_VERSION}.jar"
+UTIL_JAR="$PQSHP_DIR/bcutil-jdk15to18-${BC_VERSION}.jar"
+SERVER_CP=".:$PQSHP_DIR:$PROV_JAR:$PKIX_JAR:$UTIL_JAR"
+PROXY_CP=".:$PQSHP_DIR:$PROV_JAR:$PKIX_JAR:$UTIL_JAR"
 
 echo "==============================================="
 echo "  RTSSP & RTSSP-SHP Auto-Runner"
@@ -110,6 +117,10 @@ check_binaries() {
         echo "[ERROR] Proxy not compiled. Run ./setup.sh first"
         exit 1
     fi
+    if [ ! -f "$PROV_JAR" ] || [ ! -f "$PKIX_JAR" ] || [ ! -f "$UTIL_JAR" ]; then
+        echo "[ERROR] Bouncy Castle libraries missing. Run ./setup.sh first"
+        exit 1
+    fi
     echo "[CHECK] Binaries found ✓"
 }
 
@@ -117,21 +128,29 @@ check_binaries() {
 get_movie_file() {
     local provided_arg="$1"
     local selected_movie=""
+    local movie_path=""
 
     if [ -n "$provided_arg" ]; then
         # If it's already an absolute path, return it as is
         if [[ "$provided_arg" == /* ]]; then
-            echo -n "$provided_arg"
+            movie_path="$provided_arg"
         else
-            echo -n "$SERVER_DIR/movies/$provided_arg"
+            movie_path="$SERVER_DIR/movies/$provided_arg"
         fi
+        if [ ! -f "$movie_path" ]; then
+            echo "[ERROR] Movie not found: $movie_path" >&2
+            exit 1
+        fi
+        echo -n "$movie_path"
         return
     fi
 
     # Everything else MUST go to >&2 so it isn't captured by the variable
     echo "" >&2
     echo "Available movies:" >&2
-    ls "$SERVER_DIR/movies/"*.dat 2>/dev/null | xargs -n1 basename | sed 's/^/  - /' >&2
+    while IFS= read -r movie; do
+        echo "  - $movie" >&2
+    done < <(find "$SERVER_DIR/movies" -maxdepth 1 -name "*.dat" -type f -printf "%f\n" | sort -u)
     echo "" >&2
     
     read -p "Enter movie name: " selected_movie >&2
@@ -139,8 +158,14 @@ get_movie_file() {
     # Trim potential whitespace/newlines
     selected_movie=$(echo "$selected_movie" | tr -d '\r\n')
     
+    movie_path="$SERVER_DIR/movies/$selected_movie"
+    if [ ! -f "$movie_path" ]; then
+        echo "[ERROR] Movie not found: $movie_path" >&2
+        exit 1
+    fi
+
     # Return ONLY the path using -n (no newline)
-    echo -n "$SERVER_DIR/movies/$selected_movie"
+    echo -n "$movie_path"
 }
 
 # Run with gnome-terminal
@@ -148,14 +173,11 @@ run_gnome_terminal() {
     local movie="$1"
     local player="$2"
 
-    # STRIP any trailing/leading newlines from the movie variable itself
-    movie=$(echo "$movie" | xargs)
-
     echo "[LAUNCH] Starting with gnome-terminal..."
     
     gnome-terminal --title="RTSSP Server" -- bash -c "
         cd \"$SERVER_DIR\"
-        java hjStreamServer \"$movie\" localhost 5000
+        java -cp \"$SERVER_CP\" hjStreamServer \"$movie\" localhost 5000
         bash
     " &
     sleep 1
@@ -163,7 +185,7 @@ run_gnome_terminal() {
     # Proxy terminal
     gnome-terminal --title="RTSSP Proxy" -- bash -c "
         cd \"$PROXY_DIR\"
-        java hjUDPproxy \"$movie\"
+        java -cp \"$PROXY_CP\" hjUDPproxy \"$movie\"
         bash
     " &
     
@@ -186,7 +208,7 @@ run_xterm() {
     xterm -title "RTSSP Server" -e bash -c "
         cd \"$SERVER_DIR\"
         echo \"Starting server with: $movie\"
-        java hjStreamServer \"$movie\" localhost 5000
+        java -cp \"$SERVER_CP\" hjStreamServer \"$movie\" localhost 5000
         bash
     " &
     sleep 1
@@ -195,7 +217,7 @@ run_xterm() {
     xterm -title "RTSSP Proxy" -e bash -c "
         cd \"$PROXY_DIR\"
         echo \"Starting proxy with: $movie\"
-        java hjUDPproxy \"$movie\"
+        java -cp \"$PROXY_CP\" hjUDPproxy \"$movie\"
         bash
     " &
     
@@ -218,7 +240,7 @@ run_konsole() {
     konsole --title "RTSSP Server" -e bash -c "
         cd \"$SERVER_DIR\"
         echo \"Starting server with: $movie\"
-        java hjStreamServer \"$movie\" localhost 5000
+        java -cp \"$SERVER_CP\" hjStreamServer \"$movie\" localhost 5000
         bash
     " &
     sleep 1
@@ -227,7 +249,7 @@ run_konsole() {
     konsole --title "RTSSP Proxy" -e bash -c "
         cd \"$PROXY_DIR\"
         echo \"Starting proxy with: $movie\"
-        java hjUDPproxy \"$movie\"
+        java -cp \"$PROXY_CP\" hjUDPproxy \"$movie\"
         bash
     " &
     
@@ -250,7 +272,7 @@ run_xfce4() {
     xfce4-terminal --title "RTSSP Server" -e bash -c "
         cd \"$SERVER_DIR\"
         echo \"Starting server with: $movie\"
-        java hjStreamServer \"$movie\" localhost 5000
+        java -cp \"$SERVER_CP\" hjStreamServer \"$movie\" localhost 5000
         bash
     " &
     sleep 1
@@ -259,7 +281,7 @@ run_xfce4() {
     xfce4-terminal --title "RTSSP Proxy" -e bash -c "
         cd \"$PROXY_DIR\"
         echo \"Starting proxy with: $movie\"
-        java hjUDPproxy \"$movie\"
+        java -cp \"$PROXY_CP\" hjUDPproxy \"$movie\"
         bash
     " &
     
@@ -280,14 +302,14 @@ run_sequential() {
     echo ""
     echo "Starting server..."
     cd "$SERVER_DIR"
-    java hjStreamServer "$movie" localhost 5000 &
+    java -cp "$SERVER_CP" hjStreamServer "$movie" localhost 5000 &
     SERVER_PID=$!
     
     sleep 2
     
     echo "Starting proxy..."
     cd "$PROXY_DIR"
-    java hjUDPproxy "$movie" &
+    java -cp "$PROXY_CP" hjUDPproxy "$movie" &
     PROXY_PID=$!
     
     sleep 2

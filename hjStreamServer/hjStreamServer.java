@@ -14,6 +14,8 @@ import java.io.*;
 import java.net.*;
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
+import java.security.cert.CertificateFactory;
+import java.security.PublicKey;
 import java.util.Properties;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -142,6 +144,7 @@ class hjStreamServer {
 		byte[] hmacKey;
 		String actualCiphersuite = cryptoConfig.cipherAlgorithm;
 		SHPHandshake shpHandshake = null;
+		PQSHPHandshake pqshpHandshake = null;
 
 		if (cryptoConfig.mode.equals("RTSSP")) {
 			// Part 1: Generate random keys
@@ -152,9 +155,68 @@ class hjStreamServer {
 			System.out.println("[RTSSP] Generated random key (" + cryptoConfig.keySize + " bits)");
 			System.out.println("[RTSSP] Generated random IV (" + cryptoConfig.ivSize + " bits)");
 			System.out.println("[RTSSP] Running Part 1: RTSSP (Static session keys)");
+		} else if (cryptoConfig.mode.equals("RTSSP-SHP")) {
+			// Part 2B: PQ-SHP Handshake
+			System.out.println("[SHP] Initializing PQ-SHP handshake with Kyber/Dilithium...");
+			pqshpHandshake = new PQSHPHandshake(
+					cryptoConfig.serverKeystorePath, cryptoConfig.serverKeystorePassword,
+					cryptoConfig.serverTrustStorePath, cryptoConfig.serverTrustStorePassword,
+					cryptoConfig.serverKeystoreAlias, cryptoConfig.serverKeystoreKeypass);
+
+			ServerSocket handshakeServer = new ServerSocket(cryptoConfig.handshakeProxyPort);
+			System.out.println("[SHP] Waiting for PQ-SHP handshake on port " + cryptoConfig.handshakeProxyPort + "...");
+
+			Socket proxySocket = handshakeServer.accept();
+			InputStream in = proxySocket.getInputStream();
+			OutputStream out = proxySocket.getOutputStream();
+			DataInputStream din = new DataInputStream(in);
+
+			// Receive CLIENT_HELLO (length-prefixed)
+			int msgLength = din.readInt();
+			byte[] clientHelloData = new byte[msgLength];
+			din.readFully(clientHelloData);
+			System.out.println("[SHP] Received CLIENT_HELLO (" + msgLength + " bytes)");
+
+			PQSHPMessage.ClientHello clientHello = pqshpHandshake.processClientHello(clientHelloData);
+			if (!clientHello.movieName.equals(args[0])) {
+				System.err.println("[SHP] Movie name mismatch!");
+				proxySocket.close();
+				handshakeServer.close();
+				System.exit(-1);
+			}
+
+			// Send SERVER_HELLO with Kyber encapsulation
+			byte[] serverHelloBytes = pqshpHandshake.generateServerHello(
+					clientHello, true, clientHello.ciphersuites[0]);
+			DataOutputStream dout = new DataOutputStream(out);
+			dout.writeInt(serverHelloBytes.length);
+			dout.write(serverHelloBytes);
+			dout.flush();
+
+			// Receive CLIENT_CONFIRM
+			int confirmLength = din.readInt();
+			byte[] clientConfirmData = new byte[confirmLength];
+			din.readFully(clientConfirmData);
+
+			// Extract proxy's public key from certificate received in CLIENT_HELLO
+			CertificateFactory cf = CertificateFactory.getInstance("X.509");
+			java.security.cert.Certificate proxyCert = cf.generateCertificate(
+					new ByteArrayInputStream(clientHello.certificate));
+			PublicKey proxyPublicKey = proxyCert.getPublicKey();
+
+			pqshpHandshake.processClientConfirm(clientConfirmData, proxyPublicKey);
+			pqshpHandshake.completeHandshake();
+
+			sessionKey = pqshpHandshake.getDerivedKey();
+			hmacKey = pqshpHandshake.getDerivedHmacKey();
+			sessionIV = generateRandomBytes(cryptoConfig.ivSize);
+			actualCiphersuite = pqshpHandshake.getSelectedCiphersuite();
+
+			proxySocket.close();
+			handshakeServer.close();
 		} else {
-			// Part 2: SHP Handshake
-			System.out.println("[SHP] Initializing handshake...");
+			// Part 2A: Classical SHP Handshake
+			System.out.println("[SHP] Initializing classical SHP handshake...");
 			shpHandshake = new SHPHandshake(
 					cryptoConfig.serverKeystorePath, cryptoConfig.serverKeystorePassword,
 					cryptoConfig.serverTrustStorePath, cryptoConfig.serverTrustStorePassword,

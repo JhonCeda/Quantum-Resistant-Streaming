@@ -11,7 +11,6 @@ import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.pqc.jcajce.provider.BouncyCastlePQCProvider;
 
 /**
@@ -65,14 +64,11 @@ public class PQCertificateUtils {
         new BasicConstraints(false) // Not a CA
     );
 
-    // Sign with Dilithium
-    ContentSigner signer = new JcaContentSignerBuilder("Dilithium")
-        .setProvider("BC")
-        .build(keyPair.getPrivate());
+    // Sign with Dilithium using custom signer to avoid BC class loading issues
+    ContentSigner signer = new DilithiumSigner(keyPair.getPrivate());
 
     // Generate certificate
     return new JcaX509CertificateConverter()
-        .setProvider("BC")
         .getCertificate(builder.build(signer));
   }
 

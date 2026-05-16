@@ -83,7 +83,7 @@ public class SHPClient {
     OutputStream out = socket.getOutputStream();
 
     // Load server's certificate to get public key for encryption
-    java.security.cert.Certificate serverCert = trustStore.getCertificate("server");
+    java.security.cert.Certificate serverCert = trustStore.getCertificate("pq-shp-server");
     if (serverCert == null) {
       throw new Exception("[SHP-Client] Server certificate not found in truststore!");
     }

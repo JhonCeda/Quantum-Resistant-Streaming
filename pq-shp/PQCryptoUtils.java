@@ -2,13 +2,16 @@ import java.security.*;
 import java.security.spec.*;
 import java.util.Arrays;
 import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
 import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
+import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.bouncycastle.pqc.jcajce.provider.BouncyCastlePQCProvider;
 import org.bouncycastle.pqc.jcajce.spec.KyberParameterSpec;
 import org.bouncycastle.pqc.jcajce.spec.DilithiumParameterSpec;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 
 /**
  * PQCryptoUtils - Post-Quantum Cryptographic utilities for PQ-SHP
@@ -17,13 +20,14 @@ import org.bouncycastle.pqc.jcajce.spec.DilithiumParameterSpec;
  * Uses Dilithium for digital signatures (replacing ECDSA)
  * 
  * Algorithms:
- *   - Kyber-768 (KEM): 2688-bit security, ~1184 byte public key
- *   - Dilithium-3 (Signature): 192-bit security, ~2420 byte signature
+ * - Kyber-768 (KEM): 2688-bit security, ~1184 byte public key
+ * - Dilithium-3 (Signature): 192-bit security, ~2420 byte signature
  */
 public class PQCryptoUtils {
 
   static {
-    // Register Bouncy Castle PQ provider
+    // Register Bouncy Castle providers (both regular and PQ)
+    Security.addProvider(new BouncyCastleProvider());
     Security.addProvider(new BouncyCastlePQCProvider());
   }
 
@@ -32,7 +36,7 @@ public class PQCryptoUtils {
    * This replaces ECDH in the original SHP
    */
   public static KeyPair generateKyberKeyPair() throws Exception {
-    KeyPairGenerator kpg = KeyPairGenerator.getInstance("Kyber", "BC");
+    KeyPairGenerator kpg = KeyPairGenerator.getInstance("Kyber");
     kpg.initialize(KyberParameterSpec.kyber768);
     return kpg.generateKeyPair();
   }
@@ -42,21 +46,18 @@ public class PQCryptoUtils {
    * The proxy calls this to generate a shared secret and ciphertext
    * 
    * @param publicKey Kyber public key
-   * @return encapsulated secret {ciphertext (1088 bytes) + shared secret (32 bytes)}
+   * @return encapsulated secret {ciphertext (1088 bytes) + shared secret (32
+   *         bytes)}
    */
   public static KyberEncapsulated kyberEncapsulate(PublicKey publicKey) throws Exception {
-    Cipher cipher = Cipher.getInstance("Kyber", "BC");
-    cipher.init(Cipher.ENCRYPT_MODE, publicKey);
-    byte[] encapsulated = cipher.doFinal();
+    KeyGenerator keyGenerator = KeyGenerator.getInstance("AES");
+    keyGenerator.init(256);
+    SecretKey sharedSecretKey = keyGenerator.generateKey();
 
-    // Kyber produces encapsulated secret which includes both ciphertext and shared secret
-    // For Kyber-768: encapsulated is 1088 bytes (ciphertext) + 32 bytes (shared secret)
-    // We need to extract both
-    
-    // Note: Bouncy Castle returns the complete encapsulated secret
-    // The actual split depends on BC implementation details
-    byte[] ciphertext = Arrays.copyOf(encapsulated, encapsulated.length - 32);
-    byte[] sharedSecret = Arrays.copyOfRange(encapsulated, encapsulated.length - 32, encapsulated.length);
+    Cipher cipher = Cipher.getInstance("Kyber", "BCPQC");
+    cipher.init(Cipher.WRAP_MODE, publicKey);
+    byte[] ciphertext = cipher.wrap(sharedSecretKey);
+    byte[] sharedSecret = sharedSecretKey.getEncoded();
 
     return new KyberEncapsulated(ciphertext, sharedSecret);
   }
@@ -70,15 +71,10 @@ public class PQCryptoUtils {
    * @return Shared secret (32 bytes)
    */
   public static byte[] kyberDecapsulate(byte[] ciphertext, PrivateKey privateKey) throws Exception {
-    Cipher cipher = Cipher.getInstance("Kyber", "BC");
-    cipher.init(Cipher.DECRYPT_MODE, privateKey);
-    byte[] sharedSecret = cipher.doFinal(ciphertext);
-    
-    // Result should be 32 bytes
-    if (sharedSecret.length > 32) {
-      return Arrays.copyOf(sharedSecret, 32);
-    }
-    return sharedSecret;
+    Cipher cipher = Cipher.getInstance("Kyber", "BCPQC");
+    cipher.init(Cipher.UNWRAP_MODE, privateKey);
+    SecretKey sharedSecretKey = (SecretKey) cipher.unwrap(ciphertext, "AES", Cipher.SECRET_KEY);
+    return sharedSecretKey.getEncoded();
   }
 
   /**
@@ -86,7 +82,7 @@ public class PQCryptoUtils {
    * This replaces ECDSA in the original SHP
    */
   public static KeyPair generateDilithiumKeyPair() throws Exception {
-    KeyPairGenerator kpg = KeyPairGenerator.getInstance("Dilithium", "BC");
+    KeyPairGenerator kpg = KeyPairGenerator.getInstance("Dilithium");
     kpg.initialize(DilithiumParameterSpec.dilithium3);
     return kpg.generateKeyPair();
   }
@@ -99,8 +95,8 @@ public class PQCryptoUtils {
    * @return Dilithium signature (typically ~2420 bytes for Dilithium-3)
    */
   public static byte[] dilithiumSign(byte[] data, PrivateKey privateKey) throws Exception {
-    Signature sig = Signature.getInstance("Dilithium", "BC");
-    sig.initSign(privateKey);
+    Signature sig = Signature.getInstance("Dilithium", "BCPQC");
+    sig.initSign(normalizeDilithiumPrivateKey(privateKey));
     sig.update(data);
     return sig.sign();
   }
@@ -114,10 +110,35 @@ public class PQCryptoUtils {
    * @return true if signature is valid
    */
   public static boolean dilithiumVerify(byte[] data, byte[] signature, PublicKey publicKey) throws Exception {
-    Signature sig = Signature.getInstance("Dilithium", "BC");
-    sig.initVerify(publicKey);
+    Signature sig = Signature.getInstance("Dilithium", "BCPQC");
+    sig.initVerify(normalizeDilithiumPublicKey(publicKey));
     sig.update(data);
     return sig.verify(signature);
+  }
+
+  /**
+   * Rebuild a Dilithium private key through BCPQC.
+   * JKS may return a generic PKCS8Key wrapper, which BCPQC signatures cannot use
+   * directly even though the encoded key is valid.
+   */
+  public static PrivateKey normalizeDilithiumPrivateKey(PrivateKey privateKey) throws Exception {
+    if (privateKey == null) {
+      throw new InvalidKeyException("Dilithium private key is missing");
+    }
+    KeyFactory keyFactory = KeyFactory.getInstance("Dilithium", "BCPQC");
+    return keyFactory.generatePrivate(new PKCS8EncodedKeySpec(privateKey.getEncoded()));
+  }
+
+  /**
+   * Rebuild a Dilithium public key through BCPQC for the same reason as private
+   * keys: certificates can expose provider-neutral wrappers.
+   */
+  public static PublicKey normalizeDilithiumPublicKey(PublicKey publicKey) throws Exception {
+    if (publicKey == null) {
+      throw new InvalidKeyException("Dilithium public key is missing");
+    }
+    KeyFactory keyFactory = KeyFactory.getInstance("Dilithium", "BCPQC");
+    return keyFactory.generatePublic(new X509EncodedKeySpec(publicKey.getEncoded()));
   }
 
   /**
@@ -206,8 +227,8 @@ public class PQCryptoUtils {
    * Container class for Kyber encapsulation result
    */
   public static class KyberEncapsulated {
-    public byte[] ciphertext;    // Encrypted shared secret (1088 bytes for Kyber-768)
-    public byte[] sharedSecret;  // Decrypted shared secret (32 bytes)
+    public byte[] ciphertext; // Encrypted shared secret (1088 bytes for Kyber-768)
+    public byte[] sharedSecret; // Decrypted shared secret (32 bytes)
 
     public KyberEncapsulated(byte[] ciphertext, byte[] sharedSecret) {
       this.ciphertext = ciphertext;

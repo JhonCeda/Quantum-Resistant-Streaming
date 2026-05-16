@@ -1,36 +1,30 @@
-/* hjUDPproxy, 20/Mar/18
- *
- * This is a very simple (transparent) UDP proxy
- * The proxy can listening on a remote source (server) UDP sender
- * and transparently forward received datagram packets in the
- * delivering endpoint
- *
- * Possible Remote listening endpoints:
- *    Unicast IP address and port: configurable in the file config.properties
- *    Multicast IP address and port: configurable in the code
- *  
- * Possible local listening endpoints:
- *    Unicast IP address and port
- *    Multicast IP address and port
- *       Both configurable in the file config.properties
- */
+/* hjUDPproxy - UDP streaming proxy with optional PQ-SHP handshake */
 
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.net.MulticastSocket;
 import java.net.InetSocketAddress;
-import java.net.InetAddress;
 import java.net.SocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.security.MessageDigest;
 import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 class hjUDPproxy {
+    static byte[] derivedKey = null;
+    static byte[] derivedHmacKey = null;
+    static String selectedCiphersuite = "AES/CTR/NoPadding";
+    private static final byte DATA_FRAME = 0x01;
+
     public static void main(String[] args) throws Exception {
         // Load mode from server config
         String mode = "RTSSP"; // default
@@ -55,56 +49,73 @@ class hjUDPproxy {
         System.out.println("[PROXY] Mode: " + mode);
         System.out.println("[PROXY] Movie: " + movieName);
 
-        // If RTSSP-SHP mode, perform handshake first
-        SHPClient shpClient = null;
+        // Perform appropriate handshake based on mode
         if ("RTSSP-SHP".equalsIgnoreCase(mode)) {
-            shpClient = performHandshake(movieName);
+            performPQSHPHandshake(movieName);
         }
 
-        // Then proceed with UDP forwarding, passing the SHPClient for decryption
-        performForwarding(shpClient);
+        // Then proceed with UDP forwarding
+        performForwarding();
     }
 
-    static SHPClient performHandshake(String movieName) throws Exception {
-        System.out.println("[PROXY] Performing SHP handshake...");
+    static void performPQSHPHandshake(String movieName) throws Exception {
+        System.out.println("[PROXY] Performing PQ-SHP handshake with Kyber/Dilithium...");
 
-        // Initialize SHPClient with proxy credentials
-        SHPClient shpClient = new SHPClient(
-                "proxy.jks", // keystore path
-                "proxypass", // keystore password
-                "proxy.truststore", // truststore path
-                "proxypass", // truststore password
-                "proxy", // key alias
-                "proxypass" // key password
+        // Load proxy config from file
+        Properties proxyProps = new Properties();
+        try {
+            proxyProps.load(new FileInputStream("config-shp.properties"));
+        } catch (Exception e) {
+            System.out.println("[PROXY] Warning: Could not load config-shp.properties, using defaults");
+        }
+
+        String keystorePath = proxyProps.getProperty("proxy.keystore.path", "proxy.jks");
+        String keystorePassword = proxyProps.getProperty("proxy.keystore.password", "proxypass");
+        String truststorePath = proxyProps.getProperty("proxy.truststore.path", "../pq-shp/keys/proxy-truststore.jks");
+        String truststorePassword = proxyProps.getProperty("proxy.truststore.password", "proxypass");
+        String keystoreAlias = proxyProps.getProperty("proxy.keystore.alias", "pq-shp-proxy");
+        String keystoreKeypass = proxyProps.getProperty("proxy.keystore.keypass", "proxykey");
+
+        // Initialize PQSHPClient with proxy credentials
+        PQSHPClient pqshpClient = new PQSHPClient(
+                keystorePath,
+                keystorePassword,
+                truststorePath,
+                truststorePassword,
+                keystoreAlias,
+                keystoreKeypass
         );
 
         String[] ciphersuites = { "AES/CTR/NoPadding", "AES/GCM/NoPadding" };
 
         try {
-            shpClient.performHandshake("localhost", 8888, movieName, ciphersuites);
+            pqshpClient.performHandshake("localhost", 8888, movieName, ciphersuites);
 
-            System.out.println("[PROXY] Handshake successful!");
-            System.out.println("[PROXY] Derived cipher key: " + shpClient.getDerivedKey().length + " bytes");
-            System.out.println("[PROXY] Derived HMAC key: " + shpClient.getDerivedHmacKey().length + " bytes");
-            System.out.println("[PROXY] Selected ciphersuite: " + shpClient.getSelectedCiphersuite());
-
-            return shpClient;
+            System.out.println("[PROXY] ✓ PQ-SHP handshake successful!");
+            derivedKey = pqshpClient.getDerivedKey();
+            derivedHmacKey = pqshpClient.getDerivedHmacKey();
+            selectedCiphersuite = pqshpClient.getSelectedCiphersuite();
+            
+            System.out.println("[PROXY] Derived cipher key: " + derivedKey.length + " bytes (from Kyber KEM)");
+            System.out.println("[PROXY] Derived HMAC key: " + derivedHmacKey.length + " bytes");
+            System.out.println("[PROXY] Selected ciphersuite: " + selectedCiphersuite);
+            System.out.println("[PROXY] Ready for UDP forwarding with quantum-resistant encryption!");
 
         } catch (Exception e) {
-            System.err.println("[PROXY] Handshake failed: " + e.getMessage());
+            System.err.println("[PROXY] PQ-SHP handshake failed: " + e.getMessage());
             e.printStackTrace();
             throw e;
         }
     }
 
-    static void performForwarding(SHPClient shpClient) throws Exception {
-        InputStream inputStream = new FileInputStream("config.properties");
-        if (inputStream == null) {
-            System.err.println("Configuration file not found!");
-            System.exit(1);
-        }
+    static void performForwarding() throws Exception {
         Properties properties = new Properties();
-        properties.load(inputStream);
+        String forwardingConfig = Files.exists(Paths.get("config-shp.properties"))
+                ? "config-shp.properties"
+                : "config.properties";
+        try (InputStream inputStream = new FileInputStream(forwardingConfig)) {
+            properties.load(inputStream);
+        }
         String remote = properties.getProperty("remote");
         String destinations = properties.getProperty("localdelivery");
 
@@ -112,60 +123,76 @@ class hjUDPproxy {
         Set<SocketAddress> outSocketAddressSet = Arrays.stream(destinations.split(",")).map(s -> parseSocketAddress(s))
                 .collect(Collectors.toSet());
 
-        // Create input socket with SO_REUSEADDR to avoid "Address already in use"
-        // errors
+        // Create input socket
         DatagramSocket inSocket = new DatagramSocket(null);
         inSocket.setReuseAddress(true);
         inSocket.bind(inSocketAddress);
 
         DatagramSocket outSocket = new DatagramSocket();
-        byte[] buffer = new byte[16384]; // Increased from 4096 to accommodate IV + encrypted data + HMAC
+        byte[] buffer = new byte[65535];
 
         System.out.println("[PROXY] Listening on " + inSocketAddress);
         System.out.println("[PROXY] Forwarding to: " + outSocketAddressSet);
-        System.out.println("[PROXY] Ready to receive packets...");
+        System.out.println("[PROXY] Forwarding config: " + forwardingConfig);
 
         while (true) {
-            DatagramPacket inPacket = new DatagramPacket(buffer, buffer.length);
-            inSocket.receive(inPacket);
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+            inSocket.receive(packet);
 
-            // Extract RTSSP Header (first 4 bytes)
-            byte version = buffer[0];
-            byte type = buffer[1];
-            int payloadSize = ((buffer[2] & 0xFF) << 8) | (buffer[3] & 0xFF);
-
-            // Skip control messages (START=0x00, FINISH=0x02), only process DATA frames
-            // (0x01)
-            if (type != 0x01) {
-                // Skip control frames
+            if (packet.getLength() < 4) {
                 continue;
             }
 
-            // Extract Encrypted Payload with IV + HMAC (skip first 4 bytes of header)
-            byte[] encryptedWithMac = Arrays.copyOfRange(buffer, 4, inPacket.getLength());
-
-            // DECRYPT AND VERIFY if we have SHP keys
-            byte[] clearVideoFrame;
-            if (shpClient != null) {
-                clearVideoFrame = shpClient.decryptAndVerify(encryptedWithMac);
-            } else {
-                // RTSSP mode: no decryption needed, send payload as-is (minus header)
-                clearVideoFrame = encryptedWithMac;
+            byte type = buffer[1];
+            int payloadSize = ((buffer[2] & 0xFF) << 8) | (buffer[3] & 0xFF);
+            if (type != DATA_FRAME || payloadSize <= 0 || payloadSize > packet.getLength() - 4) {
+                continue;
             }
 
-            System.out.print(".");
+            byte[] payload = Arrays.copyOfRange(buffer, 4, 4 + payloadSize);
+            byte[] clearVideoFrame = derivedKey != null && derivedHmacKey != null
+                    ? decryptAndVerify(payload)
+                    : payload;
 
-            // FORWARD ONLY THE CLEAR DATA to the media player
             for (SocketAddress outSocketAddress : outSocketAddressSet) {
                 outSocket.send(new DatagramPacket(clearVideoFrame, clearVideoFrame.length, outSocketAddress));
             }
+            System.out.print(".");
         }
     }
 
-    private static InetSocketAddress parseSocketAddress(String socketAddress) {
-        String[] split = socketAddress.split(":");
-        String host = split[0];
-        int port = Integer.parseInt(split[1]);
-        return new InetSocketAddress(host, port);
+    static byte[] decryptAndVerify(byte[] encryptedWithMac) throws Exception {
+        int hmacLength = 32;
+        int ivLength = 16;
+
+        if (encryptedWithMac.length < ivLength + hmacLength) {
+            throw new Exception("[PROXY] Packet too short for IV + HMAC");
+        }
+
+        byte[] iv = Arrays.copyOfRange(encryptedWithMac, 0, ivLength);
+        int encryptedLength = encryptedWithMac.length - ivLength - hmacLength;
+        byte[] encryptedPayload = Arrays.copyOfRange(encryptedWithMac, ivLength, ivLength + encryptedLength);
+        byte[] receivedHmac = Arrays.copyOfRange(encryptedWithMac, ivLength + encryptedLength, encryptedWithMac.length);
+
+        Mac hmacVerify = Mac.getInstance("HmacSHA256");
+        hmacVerify.init(new SecretKeySpec(derivedHmacKey, 0, derivedHmacKey.length, "HmacSHA256"));
+        byte[] computedHmac = hmacVerify.doFinal(encryptedPayload);
+        if (!MessageDigest.isEqual(computedHmac, receivedHmac)) {
+            throw new Exception("[PROXY] HMAC verification failed");
+        }
+
+        Cipher decipher = Cipher.getInstance(selectedCiphersuite);
+        SecretKeySpec keySpec = new SecretKeySpec(derivedKey, 0, derivedKey.length, "AES");
+        if (selectedCiphersuite.contains("GCM")) {
+            decipher.init(Cipher.DECRYPT_MODE, keySpec, new GCMParameterSpec(128, iv));
+        } else {
+            decipher.init(Cipher.DECRYPT_MODE, keySpec, new IvParameterSpec(iv));
+        }
+        return decipher.doFinal(encryptedPayload);
+    }
+
+    static SocketAddress parseSocketAddress(String addr) {
+        String[] parts = addr.split(":");
+        return new InetSocketAddress(parts[0], Integer.parseInt(parts[1]));
     }
 }

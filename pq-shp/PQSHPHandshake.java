@@ -118,7 +118,7 @@ public class PQSHPHandshake {
     this.selectedCiphersuite = selectedCiphersuite;
 
     // Parse proxy's Kyber public key from DER format
-    KeyFactory kf = KeyFactory.getInstance("Kyber", "BC");
+    KeyFactory kf = KeyFactory.getInstance("Kyber", "BCPQC");
     X509EncodedKeySpec keySpec = new X509EncodedKeySpec(clientHello.kyberPublicKey);
     PublicKey proxyKyberPubKey = kf.generatePublic(keySpec);
 

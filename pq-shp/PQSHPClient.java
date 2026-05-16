@@ -88,6 +88,8 @@ public class PQSHPClient {
     Socket socket = new Socket(serverHost, serverPort);
     InputStream in = socket.getInputStream();
     OutputStream out = socket.getOutputStream();
+    DataInputStream din = new DataInputStream(in);
+    DataOutputStream dout = new DataOutputStream(out);
 
     try {
       // Step 1: Send CLIENT_HELLO
@@ -98,22 +100,19 @@ public class PQSHPClient {
       byte[] dataToSign = clientHello.getDataToSign();
       clientHello.signature = PQCryptoUtils.dilithiumSign(dataToSign, proxyPrivateKey);
 
-      out.write(clientHello.toBytes());
-      out.flush();
+      byte[] clientHelloBytes = clientHello.toBytes();
+      dout.writeInt(clientHelloBytes.length);
+      dout.write(clientHelloBytes);
+      dout.flush();
       System.out.println("[PQ-SHP-Client] CLIENT_HELLO sent ✓");
       System.out.println("[PQ-SHP-Client]   Kyber Public Key: " + clientHello.kyberPublicKey.length + " bytes");
       System.out.println("[PQ-SHP-Client]   Dilithium Signature: " + clientHello.signature.length + " bytes");
 
       // Step 2: Receive SERVER_HELLO
-      byte[] serverHelloData = new byte[16384];
-      int bytesRead = in.read(serverHelloData);
-      if (bytesRead <= 0) {
-        throw new Exception("[PQ-SHP-Client] Connection closed by server");
-      }
-
-      byte[] serverHelloBuffer = new byte[bytesRead];
-      System.arraycopy(serverHelloData, 0, serverHelloBuffer, 0, bytesRead);
-      PQSHPMessage.ServerHello serverHello = PQSHPMessage.ServerHello.fromBytes(serverHelloBuffer);
+      int serverHelloLength = din.readInt();
+      byte[] serverHelloData = new byte[serverHelloLength];
+      din.readFully(serverHelloData);
+      PQSHPMessage.ServerHello serverHello = PQSHPMessage.ServerHello.fromBytes(serverHelloData);
 
       System.out.println("[PQ-SHP-Client] SERVER_HELLO received ✓");
       System.out.println("[PQ-SHP-Client]   Movie Found: " + serverHello.movieFound);
@@ -177,8 +176,10 @@ public class PQSHPClient {
       byte[] confirmDataToSign = clientConfirm.getDataToSign();
       clientConfirm.signature = PQCryptoUtils.dilithiumSign(confirmDataToSign, proxyPrivateKey);
 
-      out.write(clientConfirm.toBytes());
-      out.flush();
+      byte[] clientConfirmBytes = clientConfirm.toBytes();
+      dout.writeInt(clientConfirmBytes.length);
+      dout.write(clientConfirmBytes);
+      dout.flush();
       System.out.println("[PQ-SHP-Client] CLIENT_CONFIRM sent ✓");
       System.out.println("[PQ-SHP-Client] ✓ Handshake complete!");
 
